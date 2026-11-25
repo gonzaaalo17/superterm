@@ -186,6 +186,7 @@ every `*DATABASE_URL` / `*DB_URL` in `.env` / `.env.local`.
 | Command | What it does |
 |---|---|
 | `cat file` | On screen: Markdown rendered (glow), other files coloured (bat). Piped or redirected: plain cat |
+| `bat file` | Markdown rendered (glow) inside bat's frame, line numbers and pager; other files, options (`bat -p`) or pipes: plain bat. `command bat file.md` shows the source |
 | `ll [dir]` | Long listing with icons and git status, in rmgroup's order (row N = index N-1) |
 | `lls` | The classic `ls -lah` listing |
 | `l` / `la` / `lt` | eza listing / with hidden files / tree |

@@ -281,6 +281,30 @@ function ll {
 	( builtin cd -- "$dir" && eza -ld --sort=none --icons --git --header -- "${entries[@]}" )
 }
 
+# bat: Markdown files are rendered with glow and then shown by bat, with its header, line
+# numbers and pager (the numbers are those of the rendered text). Any option (`bat -p`,
+# `bat -l md`, `bat -A` …), a non-Markdown file or a pipe: plain bat.
+# `command bat file.md` shows the Markdown source.
+function bat {
+	if [[ -t 1 && $# -gt 0 ]] && command -v glow >/dev/null; then
+		local f all_md=1
+		for f in "$@"; do
+			[[ -f "$f" && "$f" =~ \.(md|markdown|MD)$ ]] || { all_md=0; break; }
+		done
+		if (( all_md )); then
+			local style=dark width
+			[[ ${CATPPUCCIN_FLAVOR-} == latte ]] && style=light
+			width=$(( ${COLUMNS:-$(tput cols)} - 10 ))
+			(( width < 40 )) && width=40
+			for f in "$@"; do
+				glow -s "$style" -w "$width" -- "$f" | command bat --language=txt --file-name="$f"
+			done
+			return
+		fi
+	fi
+	command bat "$@"
+}
+
 # cat: on screen, Markdown files are rendered with glow and everything else is
 # shown with bat. When piped or redirected (`cat a.md | grep x`, `cat a > b`)
 # it is plain cat, so scripts and pipes get the raw text.
