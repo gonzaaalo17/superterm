@@ -387,6 +387,25 @@ def build_system(question, explain, piped, use_context):
     return system, used
 
 
+def context_window(model, prompt_chars):
+    """num_ctx to request, or None to keep the model's own. A model with no num_ctx of its
+    own gets Ollama's small default and has the start of the prompt (the context) cut off
+    silently; this one asks for just enough. A model whose own num_ctx is already big
+    enough is left alone: requesting another size would load a second copy of it."""
+    try:
+        info = api("/api/show", {"model": model})
+    except RuntimeError:
+        return None
+    own = re.search(r"^num_ctx\s+(\d+)", info.get("parameters", ""), re.M)
+    own = int(own.group(1)) if own else 0
+    limit = next((v for k, v in info.get("model_info", {}).items()
+                  if k.endswith(".context_length")), 0) or 32768
+    needed = prompt_chars // 3 + 2048  # ~3 characters per token here, plus room for the answer
+    if own >= needed:
+        return None
+    return min(-(-needed // 4096) * 4096, limit)
+
+
 def ask(model, question, explain, piped, use_context=True):
     system, used = build_system(question, explain, piped, use_context)
     parts = []
@@ -401,14 +420,18 @@ def ask(model, question, explain, piped, use_context=True):
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": "\n\n".join(parts)}]
 
+    num_ctx = context_window(model, sum(len(m["content"]) for m in messages))
     if TTY_ERR:
         ctx = f" · context: {', '.join(used)}" if used else (" · no context" if not use_context else "")
-        print(f"{DIM}▌ {model}{ctx}{RESET}", file=sys.stderr)
+        win = f" · num_ctx {num_ctx}" if num_ctx else ""
+        print(f"{DIM}▌ {model}{ctx}{win}{RESET}", file=sys.stderr)
+    payload = {"model": model, "messages": messages, "stream": True, "think": False}
+    # think: False — quick answers; thinking models would reason for ~10x the tokens first
+    # (models without thinking ignore it).
+    if num_ctx:
+        payload["options"] = {"num_ctx": num_ctx}
     try:
-        # think: False — quick answers; thinking models would reason for ~10x the tokens first
-        # (models without thinking ignore it).
-        resp = api("/api/chat", {"model": model, "messages": messages, "stream": True, "think": False},
-                   stream=True)
+        resp = api("/api/chat", payload, stream=True)
     except RuntimeError as e:
         if "not found" in str(e):
             die(f"model '{model}' is not installed. See: ai --models · ai --switch")
