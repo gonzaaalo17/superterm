@@ -79,9 +79,11 @@
 | `prefix g` | Popup: lazygit |
 | `prefix y` | Popup: yazi |
 | `prefix D` | Popup: lazydocker |
-| `prefix b` | Popup: btop |
+| `prefix b` | Popup: btop, whole window (compact preset when it doesn't fit; `p` cycles presets) |
 | `prefix j` | Popup: lazyjournal (logs) |
 | `prefix t` | Popup: floating shell |
+| `prefix Q` | Popup: lazysql (databases) |
+| `prefix G` | Popup: gdu, disk usage of this folder |
 | `prefix u` | Open a URL from the screen (fzf) |
 | `prefix [` | Copy mode (`v` select, `y` copy, `q` quit) |
 | `prefix Ctrl+l` | Clear screen (`Ctrl+l` moves between panes) |
