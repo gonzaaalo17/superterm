@@ -166,6 +166,15 @@ tasks, no broken tool calls). Both stay loaded together, so going from typing to
 reload, and opencode and `ai` share the chat model's loaded copy. `chat_ctx` must stay at the
 model's 131072: another value makes Ollama load a second copy.
 
+**`ai` knows this terminal.** Every question carries the cheatsheet (`cheat`, with the machine's
+own `CHEATSHEET.local.md`); one that names a tool also carries that tool's real setup: Neovim's
+actual keymaps (dumped from a headless nvim, cached in `~/.cache/ai/` until the config or the
+lockfile changes), `tmux.conf`, the lazygit/lazydocker/Ghostty keybindings, yazi's default and own
+keymaps, lazysql's docs plus the *names* of the saved connections (never their URLs), or any other
+tool's `--help`. About 4–10k tokens, well inside the chat model's context. `ai -n` asks without it;
+`ai --context "…"` prints what would be sent. Tools with no docs on disk have a note in
+`config/ai/context/`, taken from their upstream docs.
+
 **Adding a language:** `:LazyExtras`, pick `lang.<name>`, press `x`, restart. It brings the LSP,
 formatter, linter, treesitter parser and debugger, and is recorded in `lazyvim.json` — commit it.
 **Your own plugins:** a new file in `lua/plugins/` returning a lazy.nvim spec.

@@ -8,6 +8,13 @@
   ai --models                    list local models (* = active)
   ai --switch [model]            change the default model (fzf picker if no name)
   ai -m model "question"         use another model just this once
+  ai -n "question"               without this terminal's context (generic questions)
+  ai --context "question"        print the context that would be sent, without asking
+
+It knows this terminal: every question carries the cheatsheet (`cheat`, including the
+machine's own CHEATSHEET.local.md), and a question that names a tool also carries that
+tool's real setup: Neovim's actual keymaps, tmux.conf, lazygit/lazydocker/yazi/Ghostty
+keybindings, lazysql's docs and saved connection names, or any other tool's --help.
 
 Everything runs locally through Ollama; nothing leaves the machine.
 Config: ~/.config/ai/config.json · Env: AI_MODEL, OLLAMA_HOST
@@ -73,9 +80,20 @@ class Renderer:
             self.out.write(line + "\n")
         self.out.flush()
 
+def os_name():
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return "Linux"
+
+
 SYSTEM_BASE = (
-    "You are a concise terminal assistant. The user runs Fedora Linux 44 (GNOME, Wayland), "
-    "bash, the Ghostty terminal and tmux. Current directory: {cwd}. "
+    "You are a concise terminal assistant. The user runs " + os_name() + " (GNOME, Wayland), "
+    "bash, the Ghostty terminal and tmux. "
     "Always answer in the same language the user writes in. Be brief and practical: "
     "lead with the answer, then only the detail that helps. Put commands in backticks or "
     "fenced code blocks. Prefer tools available on Fedora (dnf, systemctl, journalctl, ss, "
@@ -92,6 +110,166 @@ SYSTEM_EXPLAIN_PIPED = (
     " The user piped the output of a command (an error, a log, a diff…) and wants it "
     "explained: say what it means, the likely cause, and the safe fix. No examples section."
 )
+SYSTEM_CONTEXT = (
+    "\n\nBelow is reference material about THIS user's terminal: their own cheatsheet and, "
+    "for tools the question names, their real configuration and keybindings. For questions "
+    "about this setup, answer from it: it overrides general knowledge and upstream defaults "
+    "(the user has remapped things). Key notation: in Neovim `<Space>` is the leader key; "
+    "a tmux binding written `prefix X` means Ctrl+Space, then X. If the material does not "
+    "cover what is asked, say so and only then give general guidance, marked as such. "
+    "Never reveal or guess passwords or connection URLs."
+)
+
+# ── Terminal context ────────────────────────────────────────────────────
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # superterm checkout
+CONTEXT_DIR = os.path.join(REPO, "config", "ai", "context")
+CACHE_DIR = os.path.expanduser("~/.cache/ai")
+CHEATSHEETS = [os.path.expanduser("~/.config/ghostty/CHEATSHEET.md"),
+               os.path.expanduser("~/.config/ghostty/CHEATSHEET.local.md")]
+MAX_HELP = 6_000  # characters of a generic `tool --help`
+
+
+def read(path, limit=None):
+    try:
+        with open(os.path.expanduser(path), errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    return text[:limit] if limit else text
+
+
+def run(cmd, timeout=10, limit=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    out = r.stdout or r.stderr or ""  # some tools print their help on stderr
+    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    return out[:limit] if limit else out
+
+
+def nvim_keymaps():
+    """The real Neovim keymaps that have a description (LazyVim and plugins included), cached
+    until the Neovim config or its plugin lockfile changes."""
+    if not shutil.which("nvim"):
+        return ""
+    cache = os.path.join(CACHE_DIR, "nvim-keymaps.txt")
+    cfg = os.path.realpath(os.path.expanduser("~/.config/nvim"))
+    newest = 0.0
+    for root, _, files in os.walk(cfg):
+        for name in files:
+            if name.endswith((".lua", ".json")):
+                newest = max(newest, os.path.getmtime(os.path.join(root, name)))
+    if not os.path.exists(cache) or os.path.getmtime(cache) < newest:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        tmp = cache + ".tmp"
+        lua = (
+            "local out = {} "
+            "for _, m in ipairs({'n','v','x','o','i','t'}) do "
+            "  for _, k in ipairs(vim.api.nvim_get_keymap(m)) do "
+            "    if k.desc and k.desc ~= '' then "
+            "      out[#out+1] = m .. '  ' .. k.lhs:gsub(' ', '<Space>') .. '  ' .. k.desc "
+            "    end end end "
+            "table.sort(out) vim.fn.writefile(out, " + json.dumps(tmp) + ")"
+        )
+        run(["nvim", "--headless", "-c", "lua " + lua, "-c", "qa!"], timeout=60)
+        if os.path.exists(tmp):
+            os.replace(tmp, cache)
+    keys = read(cache)
+    return ("Neovim (LazyVim) keymaps as configured on this machine, one per line: "
+            "mode (n normal, v/x visual, o operator, i insert, t terminal), keys, action.\n"
+            + keys) if keys else ""
+
+
+def lazysql_context():
+    doc = read(os.path.join(CONTEXT_DIR, "lazysql.md"))
+    names = []
+    try:
+        import tomllib  # Python 3.11+
+        with open(os.path.expanduser("~/.config/lazysql/config.toml"), "rb") as f:
+            for db in tomllib.load(f).get("database", []):
+                # Names and flags only: the URL holds the password and is never read here.
+                names.append(f"- {db.get('Name')} ({db.get('Provider')}"
+                             f"{', read-only' if db.get('ReadOnly') else ''})")
+    except (OSError, ValueError, ImportError):
+        pass
+    if names:
+        doc += ("\n\nSaved connections in this machine's ~/.config/lazysql/config.toml "
+                "(open lazysql with `prefix Q` in tmux, or `lazysql`):\n" + "\n".join(names))
+    return doc
+
+
+def lazygit_context():
+    defaults = run(["lazygit", "--config"], limit=200_000)
+    i = defaults.find("\nkeybinding:")
+    return ("lazygit default keybindings (from `lazygit --config`):\n" + defaults[i:]
+            if i >= 0 else "") + "\n\nThe user's lazygit config:\n" + read("~/.config/lazygit/config.yml")
+
+
+# name -> (pattern that means the question is about it, context builder)
+TOOLS = {
+    "Neovim": (r"\b(n?vim|neovim|lazyvim|vi)\b", nvim_keymaps),
+    "tmux": (r"\b(tmux|prefix|pane|panel(es)?|popup|ventana emergente)\b",
+             lambda: "The user's tmux.conf (prefix is Ctrl+Space):\n" + read("~/.config/tmux/tmux.conf")),
+    "lazygit": (r"\b(lazygit|lg)\b", lazygit_context),
+    "lazydocker": (r"\b(lazydocker|lzd)\b",
+                   lambda: "lazydocker config and keybindings (from `lazydocker --config`):\n"
+                           + run(["lazydocker", "--config"])),
+    "lazysql": (r"\blazysql\b", lazysql_context),
+    "yazi": (r"\byazi\b",
+             lambda: read(os.path.join(CONTEXT_DIR, "yazi-keymap-default.toml"))
+             + "\n\nThe user's overrides (~/.config/yazi/keymap.toml):\n" + read("~/.config/yazi/keymap.toml")),
+    "Ghostty": (r"\bghostty\b",
+                lambda: "Ghostty keybindings in effect (`ghostty +list-keybinds`):\n"
+                        + run(["ghostty", "+list-keybinds"])
+                        + "\n\nThe user's Ghostty config:\n" + read("~/.config/ghostty/config.ghostty")),
+}
+# Words that are installed commands but usually just words in a question.
+NOT_TOOLS = {"make", "watch", "tree", "time", "find", "date", "test", "less", "more", "file",
+             "which", "type", "top", "cat", "dig", "ss", "ip", "man", "info", "nano", "yes"}
+
+
+def installed_tools():
+    """Tools listed in the cheatsheet ('Installed tools' and 'Commands and aliases')."""
+    names = set()
+    for line in read(CHEATSHEETS[0]).splitlines():
+        if line.startswith("| `"):
+            for w in re.findall(r"`([^`]+)`", line.split("|")[1]):
+                names.add(w.split()[0])
+    return names
+
+
+def terminal_context(question):
+    """(context text, list of source labels) for this question."""
+    parts, used = [], []
+    sheets = "\n\n".join(t for t in (read(p) for p in CHEATSHEETS) if t)
+    if sheets:
+        parts.append("# The user's cheatsheet (`cheat`)\n" + sheets)
+        used.append("cheatsheet")
+    q = question.lower()
+    covered = set()
+    for name, (pattern, build) in TOOLS.items():
+        if re.search(pattern, q):
+            text = build()
+            if text.strip():
+                parts.append(f"# {name} on this machine\n{text}")
+                used.append(name)
+                covered.add(name.lower())
+    extra = 0
+    for tool in sorted(installed_tools()):
+        if extra >= 3 or tool in NOT_TOOLS or len(tool) < 3:
+            continue
+        # A tool with its own context above (nvim → Neovim, lg → lazygit…) needs no --help.
+        if any(re.search(TOOLS[n][0], tool.lower()) for n in TOOLS if n.lower() in covered):
+            continue
+        if re.search(r"(?<![\w-])" + re.escape(tool.lower()) + r"(?![\w-])", q) and shutil.which(tool):
+            help_text = run([tool, "--help"], timeout=5, limit=MAX_HELP)
+            if help_text.strip():
+                parts.append(f"# `{tool} --help`\n{help_text}")
+                used.append(f"{tool} --help")
+                extra += 1
+    return "\n\n".join(parts), used
 
 
 def die(msg, code=1):
@@ -194,10 +372,23 @@ def read_stdin():
     return data
 
 
-def ask(model, question, explain, piped):
-    system = SYSTEM_BASE.format(cwd=os.getcwd())
+def build_system(question, explain, piped, use_context):
+    """System prompt and the labels of the context it carries. The fixed text comes first and
+    the current directory last, so Ollama can reuse its cache of the shared beginning."""
+    system = SYSTEM_BASE
     if explain:
         system += SYSTEM_EXPLAIN_PIPED if piped else SYSTEM_EXPLAIN_CMD
+    used = []
+    if use_context:
+        context, used = terminal_context(question)
+        if context:
+            system += SYSTEM_CONTEXT + "\n\n" + context
+    system += f"\n\nCurrent directory: {os.getcwd()}"
+    return system, used
+
+
+def ask(model, question, explain, piped, use_context=True):
+    system, used = build_system(question, explain, piped, use_context)
     parts = []
     if piped:
         parts.append(f"Input piped from a command:\n```\n{piped.rstrip()}\n```")
@@ -211,7 +402,8 @@ def ask(model, question, explain, piped):
                 {"role": "user", "content": "\n\n".join(parts)}]
 
     if TTY_ERR:
-        print(f"{DIM}▌ {model}{RESET}", file=sys.stderr)
+        ctx = f" · context: {', '.join(used)}" if used else (" · no context" if not use_context else "")
+        print(f"{DIM}▌ {model}{ctx}{RESET}", file=sys.stderr)
     try:
         # think: False — quick answers; thinking models would reason for ~10x the tokens first
         # (models without thinking ignore it).
@@ -243,12 +435,16 @@ def ask(model, question, explain, piped):
 def main():
     p = argparse.ArgumentParser(
         prog="ai", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-        usage="ai [-e] [-m MODEL] [question …] | --models | --switch [MODEL]",
+        usage="ai [-e] [-n] [-m MODEL] [question …] | --context question | --models | --switch [MODEL]",
     )
     p.add_argument("question", nargs="*", help="what to ask (quote it)")
     p.add_argument("-e", "--explain", action="store_true",
                    help="explain a command, or the piped output")
     p.add_argument("-m", "--model", help="model for this call only")
+    p.add_argument("-n", "--no-context", action="store_true",
+                   help="leave out this terminal's context (cheatsheet, keymaps…)")
+    p.add_argument("--context", action="store_true",
+                   help="print the context the question would carry, without asking")
     p.add_argument("--models", action="store_true", help="list local models")
     p.add_argument("--switch", nargs="?", const="", metavar="MODEL",
                    help="set the default model (picker if empty)")
@@ -260,11 +456,17 @@ def main():
         return cmd_switch(a.switch)
 
     question = " ".join(a.question).strip()
+    if a.context:
+        system, used = build_system(question, a.explain, None, not a.no_context)
+        print(f"{BOLD}Sources:{RESET} {', '.join(used) or 'none'}  "
+              f"({len(system):,} characters, ~{len(system) // 4:,} tokens)\n", file=sys.stderr)
+        print(system)
+        return
     piped = read_stdin()
     if not question and not piped:
         p.print_help()
         return
-    ask(a.model or current_model(), question, a.explain, piped)
+    ask(a.model or current_model(), question, a.explain, piped, not a.no_context)
 
 
 if __name__ == "__main__":

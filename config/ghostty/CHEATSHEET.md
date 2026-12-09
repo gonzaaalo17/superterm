@@ -179,6 +179,9 @@ every `*DATABASE_URL` / `*DB_URL` in `.env` / `.env.local`.
 | `ai --switch` | Pick the default model with fzf |
 | `ai --switch qwen2.5-coder:7b` | Set the default model directly |
 | `ai -m phi3:mini "question"` | Use another model just this once |
+| `ai "how do I … in nvim / lazysql / tmux / yazi?"` | Questions about this terminal: it knows the cheatsheet, and the real keymaps and config of any tool you name |
+| `ai -n "question"` | Without this terminal's context (plain, generic questions) |
+| `ai --context "question"` | Show what context a question would carry, without asking |
 | `ai --help` | Help |
 
 > The first call after a while takes longer: Ollama has to load the model into memory.
